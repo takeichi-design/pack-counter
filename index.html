@@ -511,6 +511,21 @@
     background:#f59e0b;
     color:#fff;
   }
+  /* --- 記入者（端末ごとに1回選ぶ） --- */
+  .writer-row{ margin-top:10px; }
+  .writer-select{
+    width:100%;
+    padding:9px 10px;
+    border-radius:9px;
+    border:2px solid #e5e7eb;
+    background:#fff;
+    color:var(--text);
+    font-size:0.9rem;
+    font-weight:700;
+  }
+  .writer-select.need{ border-color:var(--danger); background:#fef2f2; }
+  .writer-hint{ margin-top:4px; font-size:0.72rem; font-weight:700; color:var(--danger); }
+  .writer-hint:empty{ display:none; }
   .channel-badge{
     display:inline-flex;
     align-items:center;
@@ -682,6 +697,13 @@
       <button type="button" class="channel-btn" id="channelBtnWorld" data-channel="world">🇺🇸World</button>
       <button type="button" class="channel-btn" id="channelBtnTaiwan" data-channel="taiwan">🇹🇼台湾</button>
       <button type="button" class="channel-btn" id="channelBtnHongkong" data-channel="hongkong">🇭🇰香港</button>
+    </div>
+    <div class="writer-row">
+      <label class="channel-select-label" for="writerSelect" style="display:block;">✍️ 記入者（この端末で記録する人。1回選べば次からも自動で入ります）</label>
+      <select id="writerSelect" class="writer-select">
+        <option value="">— 選んでください —</option>
+      </select>
+      <div class="writer-hint" id="writerHint"></div>
     </div>
   </div>
 
@@ -1026,6 +1048,8 @@
   var LOGS_KEY = 'packCounterLogs_v1';
   var APPS_SCRIPT_URL_KEY = 'packCounterAppsScriptUrl';
   var CHANNEL_KEY = 'packCounterChannel';
+  var WRITER_KEY = 'packCounterWriter';    // この端末の記入者（1回選べば以降も使う）
+  var WRITERS_KEY = 'packCounterWriters';  // 記入者の選択肢（スプレッドシートから取得してキャッシュ。名前はコードに書かない）
   var CHANNEL_LABELS = { domestic: '🇯🇵国内', world: '🇺🇸World', taiwan: '🇹🇼台湾', hongkong: '🇭🇰香港' };
 
   function loadJSON(key, fallback){
@@ -1083,6 +1107,8 @@
   var refreshStockBtn = document.getElementById('refreshStockBtn');
   var settingsStatus = document.getElementById('settingsStatus');
   var syncStatusBadge = document.getElementById('syncStatusBadge');
+  var writerSelect = document.getElementById('writerSelect');
+  var writerHint = document.getElementById('writerHint');
 
   // --- 現在カウント中の撮影チャンネル（🇯🇵国内／🇺🇸World／🇹🇼台湾／🇭🇰香港）---
   // パックは4つの撮影で共用のため、どの消費メモシートに書き込むかはパックの種類ではなく
@@ -1090,12 +1116,47 @@
   var currentChannel = loadJSON(CHANNEL_KEY, 'domestic');
   if(!CHANNEL_LABELS[currentChannel]) currentChannel = 'domestic';
 
+  // --- 記入者：端末ごとに1回選べば、以降のログにも自動で入る ---
+  // 消費メモの「ログIDの次の列（記入者）」に書かれる。購入者(D列)は空のまま。
+  var currentWriter = loadJSON(WRITER_KEY, '');
+  if(typeof currentWriter !== 'string') currentWriter = '';
+  var writerOptions = loadJSON(WRITERS_KEY, []);
+  if(!Array.isArray(writerOptions)) writerOptions = [];
+
+  function renderWriterOptions(){
+    var names = writerOptions.slice();
+    if(currentWriter && names.indexOf(currentWriter) === -1) names.unshift(currentWriter);
+    while(writerSelect.options.length > 1) writerSelect.remove(1);
+    names.forEach(function(n){
+      var opt = document.createElement('option');
+      opt.value = n;
+      opt.textContent = n;
+      writerSelect.appendChild(opt);
+    });
+    writerSelect.value = currentWriter;
+    writerSelect.classList.toggle('need', !currentWriter);
+    if(currentWriter) writerHint.textContent = '';
+  }
+  writerSelect.addEventListener('change', function(){
+    currentWriter = writerSelect.value;
+    saveJSON(WRITER_KEY, currentWriter);
+    renderWriterOptions();
+    renderChannelUI();
+  });
+  function applyWriters(list){
+    if(!Array.isArray(list) || list.length === 0) return;
+    writerOptions = list.map(function(n){ return String(n).trim(); }).filter(Boolean);
+    saveJSON(WRITERS_KEY, writerOptions);
+    renderWriterOptions();
+  }
+
   function renderChannelUI(){
     channelBtns.forEach(function(btn){
       btn.classList.toggle('active', btn.getAttribute('data-channel') === currentChannel);
     });
-    channelBadge.textContent = CHANNEL_LABELS[currentChannel];
+    channelBadge.textContent = CHANNEL_LABELS[currentChannel] + (currentWriter ? '・' + currentWriter : '');
   }
+  renderWriterOptions();
   channelBtns.forEach(function(btn){
     btn.addEventListener('click', function(){
       currentChannel = btn.getAttribute('data-channel');
@@ -1241,6 +1302,7 @@
       .then(function(json){
         if(!json || json.ok !== true) throw new Error((json && json.error) || '不明なエラー');
         var applied = applyCatalog(json.catalog);
+        applyWriters(json.writers);
         var now = new Date();
         var timeStr = ('0'+now.getHours()).slice(-2) + ':' + ('0'+now.getMinutes()).slice(-2);
         if(applied){
@@ -1582,8 +1644,9 @@
           '<button type="button" class="log-retry-btn" data-log-id="' + log.id + '">再送信</button>';
       }
 
+      var writerLabel = log.writer ? '・' + String(log.writer).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }) : '';
       var channelTag = log.channel && CHANNEL_LABELS[log.channel]
-        ? '<span class="channel-tag">' + CHANNEL_LABELS[log.channel] + '</span>'
+        ? '<span class="channel-tag">' + CHANNEL_LABELS[log.channel] + writerLabel + '</span>'
         : '';
 
       html +=
@@ -1644,7 +1707,7 @@
     log.synced = 'pending';
     saveJSON(LOGS_KEY, logs);
     renderLogs();
-    callAppsScript({ action:'log', logId: log.id, date: log.sheetDate, items: log.sheetItems })
+    callAppsScript({ action:'log', logId: log.id, date: log.sheetDate, items: log.sheetItems, writer: log.writer || '' })
       .then(function(){
         log.synced = true;
         log.syncError = null;
@@ -1661,6 +1724,14 @@
   }
 
   function saveLog(resetAfter){
+    // スプレッドシート連携中は、記入者が未選択ならログを残さずに選択を促す
+    if(appsScriptUrl && !currentWriter){
+      writerSelect.classList.add('need');
+      writerHint.textContent = '記入者を選んでから「ログを残す」を押してください';
+      writerSelect.scrollIntoView({ behavior:'smooth', block:'center' });
+      try{ writerSelect.focus(); }catch(e){}
+      return;
+    }
     var snap = buildSnapshot();
     var log = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
@@ -1669,6 +1740,7 @@
       memo: '',
       snapshot: snap,
       channel: currentChannel,
+      writer: currentWriter,
       sheetItems: buildSheetItems(snap),
       sheetDate: todayForSheet(),
       synced: null, // null:対象外 / 'pending':送信中 / true:成功 / false:失敗
